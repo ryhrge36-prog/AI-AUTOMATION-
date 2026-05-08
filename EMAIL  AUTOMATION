@@ -1,0 +1,422 @@
+// ╔══════════════════════════════════════════════════════════╗
+// ║   PyJourney — Google Apps Script (Upgraded)              ║
+// ║   Adds: Student confirmation email + Daily reminders     ║
+// ║   Keeps: Sheet logging + Your notification email         ║
+// ╚══════════════════════════════════════════════════════════╝
+
+// ── UPDATE THESE 3 LINES ONLY ────────────────────────────────
+var YOUR_EMAIL      = 'ryhrge36@gmail.com';
+var WHATSAPP_LINK   = 'https://chat.whatsapp.com/KWJwv2TkjXi0ZPWQ60aA5k';
+var CURRENT_DAY     = 4;   // ← update this number each day
+// ─────────────────────────────────────────────────────────────
+
+
+// ════════════════════════════════════════════════════════════
+//  doPost — runs on every form submission from your website
+// ════════════════════════════════════════════════════════════
+function doPost(e) {
+  try {
+    var data = JSON.parse(e.postData.contents);
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+
+    // ── 1. Add headers if sheet is empty (your original code) ──
+    if (sheet.getLastRow() === 0) {
+      sheet.appendRow([
+        'Name', 'Phone', 'Email', 'Background',
+        'Goal', 'Source', 'Timestamp', 'Page'
+      ]);
+      sheet.getRange(1, 1, 1, 8)
+           .setFontWeight('bold')
+           .setBackground('#f5c842')
+           .setFontColor('#08090d');
+    }
+
+    // ── 2. Save student row (your original code) ──────────────
+    sheet.appendRow([
+      data.name        || '',
+      data.phone       || '',
+      data.email       || '',
+      data.background  || '',
+      data.goal        || '',
+      data.source      || '',
+      data.timestamp   || new Date().toLocaleString(),
+      data.page        || '',
+    ]);
+
+    // ── 3. Send notification to YOU (your original code) ──────
+    var yourEmail = data.notify_email || YOUR_EMAIL;
+    MailApp.sendEmail({
+      to: yourEmail,
+      subject: '🐍 New PyJourney Registration — ' + data.name,
+      htmlBody:
+        '<div style="font-family:Arial;max-width:500px;background:#08090d;color:#f4f4f6;padding:24px;border-radius:12px">' +
+        '<h2 style="color:#f5c842;margin:0 0 20px">🎉 New Registration!</h2>' +
+        '<table style="width:100%;border-collapse:collapse">' +
+        '<tr><td style="color:#9899a6;padding:8px 16px 8px 0;width:100px">👤 Name</td><td style="color:#f4f4f6;font-weight:bold">' + (data.name||'') + '</td></tr>' +
+        '<tr><td style="color:#9899a6;padding:8px 16px 8px 0">📱 WhatsApp</td><td style="color:#f4f4f6">' + (data.phone||'') + '</td></tr>' +
+        '<tr><td style="color:#9899a6;padding:8px 16px 8px 0">📧 Email</td><td style="color:#f4f4f6">' + (data.email||'') + '</td></tr>' +
+        '<tr><td style="color:#9899a6;padding:8px 16px 8px 0">🎓 Level</td><td style="color:#f4f4f6">' + (data.background||'') + '</td></tr>' +
+        '<tr><td style="color:#9899a6;padding:8px 16px 8px 0">🎯 Goal</td><td style="color:#f4f4f6">' + (data.goal||'') + '</td></tr>' +
+        '<tr><td style="color:#9899a6;padding:8px 16px 8px 0">📍 Source</td><td style="color:#f4f4f6">' + (data.source||'') + '</td></tr>' +
+        '<tr><td style="color:#9899a6;padding:8px 16px 8px 0">🕐 Time</td><td style="color:#f4f4f6">' + (data.timestamp||'') + '</td></tr>' +
+        '</table>' +
+        '<div style="margin-top:20px;padding:14px;background:#1e2028;border-radius:8px">' +
+        '<a href="https://wa.me/' + (data.phone||'').replace(/\D/g,"") + '?text=Hey%20' + encodeURIComponent(data.name||'') + '%20Welcome%20to%20PyJourney%20%F0%9F%90%8D" style="color:#f5c842;font-weight:bold">💬 Send WhatsApp Welcome Message →</a>' +
+        '</div></div>'
+    });
+
+    // ── 4. NEW: Send confirmation email to the student ─────────
+    if (data.email && data.email.indexOf('@') !== -1) {
+      sendStudentConfirmation(data);
+    }
+
+    return ContentService
+      .createTextOutput(JSON.stringify({ status: 'ok' }))
+      .setMimeType(ContentService.MimeType.JSON);
+
+  } catch(err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({ status: 'error', msg: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+
+function doGet(e) {
+  return ContentService.createTextOutput('PyJourney API is running ✅');
+}
+
+
+// ════════════════════════════════════════════════════════════
+//  sendStudentConfirmation
+//  Called automatically inside doPost for every new signup
+// ════════════════════════════════════════════════════════════
+function sendStudentConfirmation(data) {
+  var firstName = (data.name || 'Friend').split(' ')[0];
+  var subject   = '🐍 Welcome to PyJourney, ' + firstName + '! You\'re confirmed ✓';
+
+  MailApp.sendEmail({
+    to:       data.email,
+    name:     'PyJourney',
+    replyTo:  YOUR_EMAIL,
+    subject:  subject,
+    htmlBody: buildConfirmationEmail(data, firstName),
+    body:     buildPlainText(data, firstName),
+  });
+}
+
+
+// ════════════════════════════════════════════════════════════
+//  sendDailyReminder
+//
+//  HOW TO SCHEDULE THIS:
+//  Apps Script → Triggers (clock icon) → Add Trigger
+//  → Function: sendDailyReminder
+//  → Time-driven → Day timer → Between 9pm – 10pm
+//  → It reads every email in your sheet and sends the reminder
+// ════════════════════════════════════════════════════════════
+function sendDailyReminder() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  var rows  = sheet.getDataRange().getValues();
+  var sent  = 0;
+
+  for (var i = 1; i < rows.length; i++) {     // skip header row
+    var name  = rows[i][0];
+    var email = rows[i][2];
+    if (!email || email.indexOf('@') === -1) continue;
+
+    var firstName = (name || 'Friend').split(' ')[0];
+    var subject   = '🔴 Day ' + CURRENT_DAY + ' is LIVE in 1 hour, ' + firstName + '! 🐍';
+
+    try {
+      MailApp.sendEmail({
+        to:       email,
+        name:     'PyJourney',
+        replyTo:  YOUR_EMAIL,
+        subject:  subject,
+        htmlBody: buildReminderEmail(firstName),
+        body:     'Hi ' + firstName + '!\n\nDay ' + CURRENT_DAY + ' starts in 1 hour at 10:00 PM IST.\n\nJoin here: https://python-community.vercel.app/#live\n\nSee you tonight! 🔥\n— PyJourney Team',
+      });
+      sent++;
+      Utilities.sleep(200);   // stay within Gmail rate limits
+    } catch(err) {
+      Logger.log('Failed: ' + email + ' — ' + err.toString());
+    }
+  }
+
+  Logger.log('✅ Reminder sent to ' + sent + ' students for Day ' + CURRENT_DAY);
+}
+
+
+// ════════════════════════════════════════════════════════════
+//  TEST — run this manually from the editor to check emails
+//  Click the ▶ Run button with this function selected
+// ════════════════════════════════════════════════════════════
+function testEmails() {
+  var fake = {
+    name:       'Test Student',
+    phone:      '+91 98765 43210',
+    email:      YOUR_EMAIL,          // sends to yourself
+    background: 'Complete beginner',
+    goal:       'Get a tech job',
+    source:     'Test Run',
+    timestamp:  new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+    notify_email: YOUR_EMAIL,
+  };
+
+  Logger.log('Sending confirmation email to: ' + YOUR_EMAIL);
+  sendStudentConfirmation(fake);
+
+  Logger.log('✅ Done! Check your inbox at ' + YOUR_EMAIL);
+}
+
+
+// ════════════════════════════════════════════════════════════
+//  EMAIL TEMPLATE — CONFIRMATION
+// ════════════════════════════════════════════════════════════
+function buildConfirmationEmail(data, firstName) {
+  var day      = CURRENT_DAY;
+  var liveUrl  = 'https://python-community.vercel.app/#live';
+  var siteUrl  = 'https://python-community.vercel.app';
+
+  return '<!DOCTYPE html>' +
+  '<html lang="en"><head><meta charset="UTF-8">' +
+  '<meta name="viewport" content="width=device-width,initial-scale=1"></head>' +
+  '<body style="margin:0;padding:0;background:#08090d;font-family:\'Helvetica Neue\',Arial,sans-serif">' +
+  '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#08090d;padding:32px 16px">' +
+  '<tr><td align="center">' +
+  '<table width="580" cellpadding="0" cellspacing="0" border="0" style="max-width:580px;width:100%">' +
+
+  // ── Logo ──────────────────────────────────────────────────
+  '<tr><td style="padding-bottom:24px;text-align:center">' +
+    '<table cellpadding="0" cellspacing="0" border="0" align="center"><tr>' +
+      '<td style="background:#f5c842;border-radius:9px;width:36px;height:36px;text-align:center;vertical-align:middle;font-family:monospace;font-weight:700;font-size:13px;color:#08090d">PJ</td>' +
+      '<td style="padding-left:10px;font-size:17px;font-weight:800;color:#f4f4f6;letter-spacing:-0.5px;vertical-align:middle">PyJourney</td>' +
+    '</tr></table>' +
+  '</td></tr>' +
+
+  // ── Main Card ─────────────────────────────────────────────
+  '<tr><td style="background:#0f1014;border:1px solid rgba(245,200,66,0.25);border-radius:20px;overflow:hidden">' +
+
+    // gold top line
+    '<div style="height:3px;background:linear-gradient(90deg,transparent,#f5c842,transparent)"></div>' +
+
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0">' +
+
+    // ── Hero ───────────────────────────────────────────────
+    '<tr><td style="padding:36px 36px 28px;text-align:center">' +
+      '<div style="display:inline-block;background:rgba(251,113,133,0.1);border:1px solid rgba(251,113,133,0.25);border-radius:20px;padding:5px 14px;font-family:monospace;font-size:11px;color:#fb7185;letter-spacing:2px;margin-bottom:20px">&#9679; DAY ' + day + ' LIVE TONIGHT</div>' +
+      '<div style="font-size:52px;margin-bottom:16px">&#x1F389;</div>' +
+      '<h1 style="margin:0 0 10px;font-size:28px;font-weight:800;color:#f4f4f6;line-height:1.1">You\'re in, ' + firstName + '!</h1>' +
+      '<p style="margin:0 0 24px;font-size:15px;color:#9899a6;line-height:1.65">Your spot on the <strong style="color:#f5c842">30-Day Python Journey</strong> is confirmed.<br>See you tonight at <strong style="color:#f5c842">10:00 PM IST</strong> &#x1F525;</p>' +
+      '<a href="' + liveUrl + '" style="display:inline-block;background:#f5c842;color:#08090d;font-weight:800;font-size:15px;text-decoration:none;padding:14px 32px;border-radius:12px;letter-spacing:-0.2px">Join Tonight\'s Live Session &#8594;</a>' +
+    '</td></tr>' +
+
+    // ── Divider ────────────────────────────────────────────
+    '<tr><td style="padding:0 36px"><div style="height:1px;background:#1e2028"></div></td></tr>' +
+
+    // ── Registration Details ───────────────────────────────
+    '<tr><td style="padding:24px 36px">' +
+      '<div style="font-family:monospace;font-size:10px;color:#5a5b66;letter-spacing:2px;text-transform:uppercase;margin-bottom:14px">Your Registration Details</div>' +
+      '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="font-size:13px">' +
+        detRow('&#x1F464;', 'Name',     data.name) +
+        detRow('&#x1F4F1;', 'WhatsApp', data.phone) +
+        detRow('&#x1F4E7;', 'Email',    data.email) +
+        detRow('&#x1F393;', 'Level',    data.background || '&mdash;') +
+        detRow('&#x1F3AF;', 'Goal',     data.goal || '&mdash;') +
+      '</table>' +
+    '</td></tr>' +
+
+    // ── Divider ────────────────────────────────────────────
+    '<tr><td style="padding:0 36px"><div style="height:1px;background:#1e2028"></div></td></tr>' +
+
+    // ── What's Next ────────────────────────────────────────
+    '<tr><td style="padding:24px 36px">' +
+      '<div style="font-family:monospace;font-size:10px;color:#5a5b66;letter-spacing:2px;text-transform:uppercase;margin-bottom:16px">What Happens Next</div>' +
+      stepBlock('1', '#f5c842', 'Join the WhatsApp Community',
+        'Get session reminders, code files, and notes sent to your phone before every live.',
+        WHATSAPP_LINK, '&#x1F4AC; Join WhatsApp Group') +
+      stepBlock('2', '#2dd4bf', 'Attend Tonight\'s Live Session',
+        'Day ' + day + ' starts at 10:00 PM IST. Join straight from your browser — no download needed.',
+        liveUrl, '&#x1F393; Open Live Room') +
+      stepBlock('3', '#a78bfa', 'Complete the 30-Day Journey',
+        'Show up daily, build real projects, and graduate with a certificate and portfolio.',
+        null, null) +
+    '</td></tr>' +
+
+    // ── Divider ────────────────────────────────────────────
+    '<tr><td style="padding:0 36px"><div style="height:1px;background:#1e2028"></div></td></tr>' +
+
+    // ── Week Cards ─────────────────────────────────────────
+    '<tr><td style="padding:24px 36px">' +
+      '<div style="font-family:monospace;font-size:10px;color:#5a5b66;letter-spacing:2px;text-transform:uppercase;margin-bottom:16px">What You\'ll Build in 30 Days</div>' +
+      '<table width="100%" cellpadding="4" cellspacing="0" border="0">' +
+        '<tr>' + weekCard('&#x1F40D;', 'Python Foundations', 'Week 1', '#f5c842') + weekCard('&#x1F310;', 'Flask Web Apps', 'Week 2', '#2dd4bf') + '</tr>' +
+        '<tr>' + weekCard('&#x1F916;', 'ML Models',          'Week 3', '#a78bfa') + weekCard('&#x1F680;', 'Your Mini SaaS', 'Week 4', '#fb7185') + '</tr>' +
+      '</table>' +
+    '</td></tr>' +
+
+    // ── Testimonial ────────────────────────────────────────
+    '<tr><td style="padding:8px 36px 32px">' +
+      '<div style="background:#1e2028;border-left:3px solid #f5c842;border-radius:0 8px 8px 0;padding:16px 20px">' +
+        '<div style="font-size:13px;color:#9899a6;font-style:italic;line-height:1.65;margin-bottom:8px">"Lost my job in January. Joined PyJourney in February. Got a Python internship offer by March. The live format kept me accountable every single day."</div>' +
+        '<div style="font-family:monospace;font-size:11px;color:#5a5b66">&#8212; Rahul K., Career Switch &middot; Hyderabad &#11088;&#11088;&#11088;&#11088;&#11088;</div>' +
+      '</div>' +
+    '</td></tr>' +
+
+    '</table>' +
+  '</td></tr>' + // end main card
+
+  // ── Footer ─────────────────────────────────────────────────
+  '<tr><td style="padding:28px 0;text-align:center">' +
+    '<div style="font-family:monospace;font-size:12px;color:#5a5b66;line-height:1.9">' +
+      '&copy; 2025 PyJourney &middot; Made with &#x2665; in India &#x1F1EE;&#x1F1F3;<br>' +
+      '<a href="' + siteUrl + '" style="color:#5a5b66;text-decoration:none">' + siteUrl + '</a><br>' +
+      'You\'re receiving this because you registered for PyJourney.<br>' +
+      'Questions? Just reply to this email.' +
+    '</div>' +
+  '</td></tr>' +
+
+  '</table>' +
+  '</td></tr></table>' +
+  '</body></html>';
+}
+
+
+// ── Helpers for confirmation email ──────────────────────────
+function detRow(icon, label, value) {
+  return '<tr>' +
+    '<td style="color:#5a5b66;padding:5px 12px 5px 0;white-space:nowrap;width:110px">' + icon + ' ' + label + '</td>' +
+    '<td style="color:#f4f4f6;font-weight:600;padding:5px 0">' + (value || '&mdash;') + '</td>' +
+  '</tr>';
+}
+
+function stepBlock(num, color, title, desc, link, linkText) {
+  var btn = link
+    ? '<a href="' + link + '" style="display:inline-block;margin-top:10px;background:' + color + ';color:#08090d;font-weight:700;font-size:12px;text-decoration:none;padding:8px 16px;border-radius:8px">' + linkText + ' &#8594;</a>'
+    : '';
+  return '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:16px"><tr>' +
+    '<td style="width:34px;vertical-align:top;padding-top:1px">' +
+      '<div style="width:26px;height:26px;border-radius:50%;border:1px solid ' + color + ';text-align:center;line-height:26px;font-family:monospace;font-size:11px;font-weight:700;color:' + color + '">' + num + '</div>' +
+    '</td>' +
+    '<td style="padding-left:12px">' +
+      '<div style="font-size:14px;font-weight:700;color:#f4f4f6;margin-bottom:3px">' + title + '</div>' +
+      '<div style="font-size:13px;color:#9899a6;line-height:1.55">' + desc + '</div>' +
+      btn +
+    '</td>' +
+  '</tr></table>';
+}
+
+function weekCard(emoji, title, week, color) {
+  return '<td style="width:50%;padding:4px">' +
+    '<div style="background:#1e2028;border:1px solid #26282f;border-radius:10px;padding:14px;text-align:center">' +
+      '<div style="font-size:22px;margin-bottom:6px">' + emoji + '</div>' +
+      '<div style="font-size:12px;font-weight:700;color:#f4f4f6;margin-bottom:4px">' + title + '</div>' +
+      '<div style="font-family:monospace;font-size:10px;color:' + color + ';border:1px solid ' + color + '40;border-radius:4px;display:inline-block;padding:2px 8px">' + week + '</div>' +
+    '</div>' +
+  '</td>';
+}
+
+
+// ════════════════════════════════════════════════════════════
+//  EMAIL TEMPLATE — DAILY REMINDER
+// ════════════════════════════════════════════════════════════
+function buildReminderEmail(firstName) {
+  var liveUrl = 'https://python-community.vercel.app/#live';
+  var day     = CURRENT_DAY;
+
+  // Determine which week block to show
+  var weekEmoji, weekTitle, weekSub, weekColor;
+  if (day <= 8)  { weekEmoji='&#x1F40D;'; weekTitle='Python Foundations'; weekSub='Week 1 &middot; Basics & Logic'; weekColor='#f5c842'; }
+  else if (day <= 16) { weekEmoji='&#x1F310;'; weekTitle='Web & OOP'; weekSub='Week 2 &middot; Flask & APIs'; weekColor='#2dd4bf'; }
+  else if (day <= 24) { weekEmoji='&#x1F916;'; weekTitle='AI & Machine Learning'; weekSub='Week 3 &middot; ML Models'; weekColor='#a78bfa'; }
+  else               { weekEmoji='&#x1F680;'; weekTitle='Real Projects & Deploy'; weekSub='Week 4 &middot; Ship It'; weekColor='#fb7185'; }
+
+  return '<!DOCTYPE html>' +
+  '<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>' +
+  '<body style="margin:0;padding:32px 16px;background:#08090d;font-family:\'Helvetica Neue\',Arial,sans-serif">' +
+  '<table width="580" cellpadding="0" cellspacing="0" border="0" style="max-width:580px;margin:0 auto">' +
+
+  // Logo
+  '<tr><td style="padding-bottom:20px;text-align:center">' +
+    '<table cellpadding="0" cellspacing="0" border="0" align="center"><tr>' +
+      '<td style="background:#f5c842;border-radius:8px;width:32px;height:32px;text-align:center;vertical-align:middle;font-family:monospace;font-weight:700;font-size:12px;color:#08090d">PJ</td>' +
+      '<td style="padding-left:9px;font-size:15px;font-weight:800;color:#f4f4f6;vertical-align:middle">PyJourney</td>' +
+    '</tr></table>' +
+  '</td></tr>' +
+
+  // Card
+  '<tr><td style="background:#0f1014;border:1px solid rgba(251,113,133,0.25);border-radius:20px;overflow:hidden">' +
+    '<div style="height:3px;background:linear-gradient(90deg,transparent,#fb7185,transparent)"></div>' +
+    '<table width="100%" cellpadding="0" cellspacing="0" border="0">' +
+
+    // Hero
+    '<tr><td style="padding:36px;text-align:center">' +
+      '<div style="display:inline-block;background:rgba(251,113,133,0.1);border:1px solid rgba(251,113,133,0.3);border-radius:20px;padding:6px 16px;font-family:monospace;font-size:11px;color:#fb7185;letter-spacing:2px;margin-bottom:20px">&#9679; LIVE IN 1 HOUR</div>' +
+      '<div style="font-size:44px;margin-bottom:14px">&#x23F0;</div>' +
+      '<h1 style="margin:0 0 12px;font-size:24px;font-weight:800;color:#f4f4f6">Day ' + day + ' starts soon, ' + firstName + '!</h1>' +
+      '<p style="color:#9899a6;font-size:14px;line-height:1.65;margin:0 0 24px">Your live session begins at <strong style="color:#f5c842">10:00 PM IST</strong> tonight.<br>Get your laptop ready and join us in the live room!</p>' +
+      '<a href="' + liveUrl + '" style="display:inline-block;background:#fb7185;color:#fff;font-weight:800;font-size:15px;text-decoration:none;padding:14px 32px;border-radius:12px">&#x1F393; Open Live Room &#8594;</a>' +
+      '<div style="margin-top:14px;font-family:monospace;font-size:12px;color:#5a5b66">Also in: <a href="' + WHATSAPP_LINK + '" style="color:#25d366">WhatsApp Community</a></div>' +
+    '</td></tr>' +
+
+    // Divider
+    '<tr><td style="padding:0 36px"><div style="height:1px;background:#1e2028"></div></td></tr>' +
+
+    // Today's session
+    '<tr><td style="padding:20px 36px">' +
+      '<div style="font-family:monospace;font-size:10px;color:#5a5b66;letter-spacing:2px;text-transform:uppercase;margin-bottom:12px">Today\'s Session</div>' +
+      '<div style="background:#1e2028;border:1px solid ' + weekColor + '30;border-radius:12px;padding:16px 20px;display:table;width:100%">' +
+        '<div style="display:table-cell;vertical-align:middle;font-size:28px;width:44px">' + weekEmoji + '</div>' +
+        '<div style="display:table-cell;vertical-align:middle;padding-left:14px">' +
+          '<div style="font-size:14px;font-weight:700;color:#f4f4f6">' + weekTitle + '</div>' +
+          '<div style="font-family:monospace;font-size:11px;color:' + weekColor + ';margin-top:3px">' + weekSub + '</div>' +
+        '</div>' +
+      '</div>' +
+    '</td></tr>' +
+
+    // Footer note
+    '<tr><td style="padding:16px 36px 28px;text-align:center;font-family:monospace;font-size:11px;color:#5a5b66">' +
+      'You\'re receiving this because you registered for PyJourney.<br>Reply to unsubscribe.' +
+    '</td></tr>' +
+
+    '</table>' +
+  '</td></tr>' +
+
+  // Footer
+  '<tr><td style="padding:24px 0;text-align:center;font-family:monospace;font-size:11px;color:#5a5b66">' +
+    '&copy; 2025 PyJourney &middot; Made with &#x2665; in India &#x1F1EE;&#x1F1F3;' +
+  '</td></tr>' +
+
+  '</table>' +
+  '</body></html>';
+}
+
+
+// ════════════════════════════════════════════════════════════
+//  PLAIN TEXT FALLBACK (for email clients that block HTML)
+// ════════════════════════════════════════════════════════════
+function buildPlainText(data, firstName) {
+  var lines = [
+    '🎉 Welcome to PyJourney, ' + firstName + '!',
+    '',
+    'Your spot on the 30-Day Python Journey is confirmed.',
+    '',
+    '── YOUR DETAILS ──────────────────────────',
+    'Name:     ' + (data.name || '—'),
+    'WhatsApp: ' + (data.phone || '—'),
+    'Email:    ' + (data.email || '—'),
+    'Level:    ' + (data.background || '—'),
+    'Goal:     ' + (data.goal || '—'),
+    '',
+    '── WHAT\'S NEXT ───────────────────────────',
+    '1. Join WhatsApp: ' + WHATSAPP_LINK,
+    '2. Tonight\'s live (10:00 PM IST): https://python-community.vercel.app/#live',
+    '3. Show up for 30 days and earn your certificate!',
+    '',
+    'See you tonight! 🔥🐍',
+    '— The PyJourney Team',
+    'https://python-community.vercel.app',
+  ];
+  return lines.join('\n');
+}
